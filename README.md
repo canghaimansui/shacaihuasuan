@@ -45,7 +45,7 @@
 
 ## 安装
 
-从 [apk/shacaihuasuan-v2.1.0.apk](apk/shacaihuasuan-v2.1.0.apk) 下载安装。
+从 [apk/shacaihuasuan-v2.1.1.apk](apk/shacaihuasuan-v2.1.1.apk) 下载安装。
 
 - 最低 Android 8.0
 - 已在小米 15 Pro / Android 17 上测试
@@ -113,6 +113,7 @@ app/src/main/java/com/shacaihuasuan/
 ## 已知限制
 
 - 成都历史曲线为 7 天（平台只提供 7 天）。
+- 下拉刷新会并行更新三个城市，约 3~10 秒完成；刷新后首页立即更新，无需重启。
 - 北京新发地 30 天曲线目前是内置快照，零售价可下拉刷新。
 - 平台 App 包名可能随版本变化；如果已安装却提示“暂未安装”，改 `PlatformDialog.java` 里的包名。
 - 小红书搜索 scheme 依赖 App 版本，失败会回退到打开首页 + 复制关键词。
