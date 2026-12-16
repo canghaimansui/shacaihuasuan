@@ -238,7 +238,7 @@ public class Repo {
                 boolean changed = false;
                 if (sp != null) { mergeShanghai(sp); changed = true; }
                 if (bp != null) { mergeBeijing(bp); changed = true; }
-                if (cp != null) { mergeChengdu(cp); changed = true; }
+                if (cp != null) { mergeChengdu(cp); ChengduSource.saveState(app, cd); changed = true; }
                 if (changed) updatedAt = System.currentTimeMillis();
                 cb.done(r);
             });
@@ -289,7 +289,7 @@ public class Repo {
                     changed = true;
                 }
                 if (bp != null) { mergeBeijing(bp); changed = true; }
-                if (cp != null) { mergeChengdu(cp); changed = true; }
+                if (cp != null) { mergeChengdu(cp); ChengduSource.saveState(app, cd); changed = true; }
                 if (changed) {
                     updatedAt = System.currentTimeMillis();
                     app.getSharedPreferences("app", Context.MODE_PRIVATE)

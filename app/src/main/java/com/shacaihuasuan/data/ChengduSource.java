@@ -27,9 +27,7 @@ public class ChengduSource {
     /** 快速刷新：只取列表（1~2 秒），拿到今天的最新均价和日期。 */
     public static Model.CityData fetchFast(Context c) throws Exception {
         List<Row> rows = fetchList();
-        Model.CityData cd = toCityData(rows, null);
-        saveCache(c, cd);
-        return cd;
+        return toCityData(rows, null);
     }
 
     /** 完整刷新：列表 + 每个品种的详情（近 7 天序列、今日最低/最高）。 */
@@ -202,6 +200,13 @@ public class ChengduSource {
     static double round(double v) { return Math.round(v * 100.0) / 100.0; }
 
     /** 缓存成旧格式数组，兼容读取；带 pid 与 catname。 */
+    /** 把合并后的内存数据写盘，保证重启后不丢历史。 */
+    public static void saveState(Context c, List<Model.Product> products) {
+        Model.CityData cd = new Model.CityData();
+        cd.products.addAll(products);
+        saveCache(c, cd);
+    }
+
     static void saveCache(Context c, Model.CityData cd) {
         try {
             JSONArray arr = new JSONArray();
