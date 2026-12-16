@@ -48,12 +48,22 @@ public class MainActivity extends Activity {
         sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         refresh.addView(sv, new SwipeRefreshLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(refresh);
-        refresh.setOnRefreshListener(() -> Repo.get().refresh(r -> {
-            refresh.setRefreshing(false);
-            render();
-            String msg = (r.shanghai ? "上海已更新" : "上海更新失败") + " · " + (r.beijing ? "北京已更新" : "北京更新失败");
-            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
-        }));
+        refresh.setOnRefreshListener(() -> {
+            final String before = Repo.get().date();
+            Repo.get().refresh(r -> {
+                refresh.setRefreshing(false);
+                render();
+                String city = Repo.get().cityName();
+                String msg = (r.shanghai ? "上海✓" : "上海✗")
+                        + " · " + (r.beijing ? "北京✓" : "北京✗")
+                        + " · " + (r.chengdu ? "成都✓" : "成都✗");
+                String after = Repo.get().date();
+                String tail = (r.chengdu || r.shanghai || r.beijing)
+                        ? ("  已更新到 " + after)
+                        : " · 仍显示 " + before;
+                Toast.makeText(this, msg + tail, Toast.LENGTH_LONG).show();
+            });
+        });
         render();
     }
 
@@ -89,7 +99,7 @@ public class MainActivity extends Activity {
         cityBtn = Ui.tv(this, Repo.get().cityName() + "  ▾", 12, Ui.INK, true);
         cityBtn.setOnClickListener(v -> cityDialog());
         right.addView(cityBtn);
-        dateTv = Ui.tv(this, Repo.get().date() + " 更新", 9, Ui.MUTED, false);
+        dateTv = Ui.tv(this, (Repo.get().date().isEmpty() ? "暂无数据" : Repo.get().date()) + " 更新", 9, Ui.MUTED, false);
         Ui.margin(dateTv, 0, Ui.dp(this,3), 0, 0);
         right.addView(dateTv);
         top.addView(right);
@@ -214,7 +224,7 @@ public class MainActivity extends Activity {
     }
 
     private void addFooter() {
-        TextView t = Ui.tv(this, "数据：上海发改委 / 北京价格 / 新发地  ·  仅供参考", 8.5f, Ui.LIGHT, false);
+        TextView t = Ui.tv(this, "数据：成都价格平台 / 上海发改委 / 北京价格 / 新发地  ·  仅供参考", 8.5f, Ui.LIGHT, false);
         Ui.margin(t, 0, Ui.dp(this,18), 0, 0);
         content.addView(t);
         TextView about = Ui.tv(this, "数据说明与免责声明  ›", 9, Ui.GREEN, true);

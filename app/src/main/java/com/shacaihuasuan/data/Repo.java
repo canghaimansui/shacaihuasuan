@@ -12,8 +12,10 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 public class Repo {
     public static class RefreshResult {
@@ -29,8 +31,10 @@ public class Repo {
     private final List<Model.Product> cd = new ArrayList<>();
     private Model.Meta shMeta = new Model.Meta(), bjMeta = new Model.Meta(), cdMeta = new Model.Meta();
     private final ExecutorService pool = Executors.newSingleThreadExecutor();
+    private final ExecutorService net = Executors.newFixedThreadPool(4);
     private final Handler main = new Handler(Looper.getMainLooper());
     private String city;
+    private long updatedAt = 0L;
 
     public static synchronized Repo init(Context c) {
         if (I == null) I = new Repo(c.getApplicationContext());
@@ -59,7 +63,7 @@ public class Repo {
         // cached latest data
         try {
             File xls = new File(c.getFilesDir(), "sh_latest.xls");
-            if (xls.exists()) mergeShanghai(XlsParser.parse(xls));
+            if (xls.exists()) { mergeShanghai(XlsParser.parse(xls)); updatedAt = xls.lastModified(); }
         } catch (Exception ignored) {}
         try {
             File m = new File(c.getFilesDir(), "bj_meat.json");
@@ -67,11 +71,12 @@ public class Repo {
             if (m.exists() && v.exists()) {
                 String ms = read(m), vs = read(v);
                 mergeBeijing(BeijingSource.parse(ms, vs));
+                updatedAt = Math.max(m.lastModified(), v.lastModified());
             }
         } catch (Exception ignored) {}
         try {
             File f = new File(c.getFilesDir(), "cd_latest.json");
-            if (f.exists()) mergeChengdu(ChengduSource.parseCache(read(f)));
+            if (f.exists()) { mergeChengdu(ChengduSource.parseCache(read(f))); updatedAt = f.lastModified(); }
         } catch (Exception ignored) {}
     }
 
@@ -96,6 +101,14 @@ public class Repo {
         if (isShanghai()) return "上海";
         if (isBeijing()) return "北京";
         return "成都";
+    }
+    public long updatedAt() { return updatedAt; }
+    public long cacheUpdatedAt() {
+        long t = updatedAt;
+        File[] fs = {new File(app.getFilesDir(), "sh_latest.xls"), new File(app.getFilesDir(), "bj_meat.json"),
+                new File(app.getFilesDir(), "bj_veg.json"), new File(app.getFilesDir(), "cd_latest.json")};
+        for (File f : fs) if (f.exists()) t = Math.max(t, f.lastModified());
+        return t;
     }
     public Model.Meta meta() {
         if (isShanghai()) return shMeta;
@@ -184,25 +197,104 @@ public class Repo {
     }
     public int countAll() { return all().size(); }
 
+    /** 快速刷新：三个城市并行，只拉今天的数据，通常 3~8 秒完成。 */
     public void refresh(Callback cb) {
         pool.execute(() -> {
-            RefreshResult r = new RefreshResult();
-            XlsParser.Parsed shParsed = null;
-            BeijingSource.Result bjParsed = null;
-            Model.CityData cdParsed = null;
-            try { shParsed = ShanghaiSource.fetch(app); r.shanghai = true; }
-            catch (Exception e) { r.message += "上海: " + e.getMessage() + " "; }
-            try { bjParsed = BeijingSource.fetch(app); r.beijing = true; }
-            catch (Exception e) { r.message += "北京: " + e.getMessage() + " "; }
-            try { cdParsed = ChengduSource.fetch(app); r.chengdu = true; }
-            catch (Exception e) { r.message += "成都: " + e.getMessage() + " "; }
-            final XlsParser.Parsed sp = shParsed;
-            final BeijingSource.Result bp = bjParsed;
-            final Model.CityData cp = cdParsed;
+            final RefreshResult r = new RefreshResult();
+            CompletableFuture<XlsParser.Parsed> shF = CompletableFuture.supplyAsync(() -> {
+                try {
+                    XlsParser.Parsed p = ShanghaiSource.fetchLatest(app);
+                    r.shanghai = true;
+                    return p;
+                } catch (Exception e) {
+                    r.message += "上海: " + e.getMessage() + " ";
+                    return null;
+                }
+            }, net);
+            CompletableFuture<BeijingSource.Result> bjF = CompletableFuture.supplyAsync(() -> {
+                try {
+                    BeijingSource.Result p = BeijingSource.fetch(app);
+                    r.beijing = true;
+                    return p;
+                } catch (Exception e) {
+                    r.message += "北京: " + e.getMessage() + " ";
+                    return null;
+                }
+            }, net);
+            CompletableFuture<Model.CityData> cdF = CompletableFuture.supplyAsync(() -> {
+                try {
+                    Model.CityData p = ChengduSource.fetchFast(app);
+                    r.chengdu = true;
+                    return p;
+                } catch (Exception e) {
+                    r.message += "成都: " + e.getMessage() + " ";
+                    return null;
+                }
+            }, net);
+            final XlsParser.Parsed sp = shF.join();
+            final BeijingSource.Result bp = bjF.join();
+            final Model.CityData cp = cdF.join();
             main.post(() -> {
-                if (sp != null) mergeShanghai(sp);
-                if (bp != null) mergeBeijing(bp);
-                if (cp != null) mergeChengdu(cp);
+                boolean changed = false;
+                if (sp != null) { mergeShanghai(sp); changed = true; }
+                if (bp != null) { mergeBeijing(bp); changed = true; }
+                if (cp != null) { mergeChengdu(cp); changed = true; }
+                if (changed) updatedAt = System.currentTimeMillis();
+                cb.done(r);
+            });
+        });
+    }
+
+    /** 完整刷新：补足上海 30 天历史、成都 7 天详情。较慢，但数据更全。 */
+    public void refreshFull(Callback cb) {
+        pool.execute(() -> {
+            final RefreshResult r = new RefreshResult();
+            CompletableFuture<List<XlsParser.Parsed>> shF = CompletableFuture.supplyAsync(() -> {
+                try {
+                    List<XlsParser.Parsed> p = ShanghaiSource.fetchRecent(app, 22);
+                    r.shanghai = !p.isEmpty();
+                    return p;
+                } catch (Exception e) {
+                    r.message += "上海: " + e.getMessage() + " ";
+                    return null;
+                }
+            }, net);
+            CompletableFuture<BeijingSource.Result> bjF = CompletableFuture.supplyAsync(() -> {
+                try {
+                    BeijingSource.Result p = BeijingSource.fetch(app);
+                    r.beijing = true;
+                    return p;
+                } catch (Exception e) {
+                    r.message += "北京: " + e.getMessage() + " ";
+                    return null;
+                }
+            }, net);
+            CompletableFuture<Model.CityData> cdF = CompletableFuture.supplyAsync(() -> {
+                try {
+                    Model.CityData p = ChengduSource.fetchFull(app);
+                    r.chengdu = true;
+                    return p;
+                } catch (Exception e) {
+                    r.message += "成都: " + e.getMessage() + " ";
+                    return null;
+                }
+            }, net);
+            final List<XlsParser.Parsed> sp = shF.join();
+            final BeijingSource.Result bp = bjF.join();
+            final Model.CityData cp = cdF.join();
+            main.post(() -> {
+                boolean changed = false;
+                if (sp != null && !sp.isEmpty()) {
+                    for (XlsParser.Parsed p : sp) mergeShanghai(p);
+                    changed = true;
+                }
+                if (bp != null) { mergeBeijing(bp); changed = true; }
+                if (cp != null) { mergeChengdu(cp); changed = true; }
+                if (changed) {
+                    updatedAt = System.currentTimeMillis();
+                    app.getSharedPreferences("app", Context.MODE_PRIVATE)
+                            .edit().putLong("lastRefresh", updatedAt).apply();
+                }
                 cb.done(r);
             });
         });
@@ -222,6 +314,10 @@ public class Repo {
             if (newer) p.prev = old;
             p.current = round(it.avg);
             p.outletCount = it.outlets.size();
+            if (it.outlets.size() > 0) {
+                p.todayMin = round(it.min);
+                p.todayMax = round(it.max);
+            }
             Model.Day d = new Model.Day();
             d.date = parsed.date; d.avg = round(it.avg); d.min = it.min; d.max = it.max; d.p20 = it.p20; d.p80 = it.p80;
             boolean replaced = false;
@@ -260,16 +356,37 @@ public class Repo {
     }
 
     private void mergeChengdu(Model.CityData parsed) {
+        Map<String, Model.Product> byId = new HashMap<>();
         Map<String, Model.Product> byName = new HashMap<>();
-        for (Model.Product p : parsed.products) byName.put(p.name, p);
-        for (Model.Product p : cd) {
-            Model.Product src = byName.get(p.name);
-            if (src == null) continue;
+        for (Model.Product p : parsed.products) {
+            byId.put(p.id, p);
+            byName.put(p.name, p);
+        }
+        Map<String, Model.Product> existing = new HashMap<>();
+        for (Model.Product p : cd) existing.put(p.id, p);
+        for (Model.Product src : parsed.products) {
+            Model.Product p = existing.get(src.id);
+            if (p == null) p = byName.get(src.name);
+            if (p == null) {
+                cd.add(src);
+                continue;
+            }
+            p.name = src.name;
+            p.displayName = src.displayName;
             p.current = src.current;
+            if (src.category != null && !src.category.isEmpty()) p.category = src.category;
             if (src.series.size() > 1) p.prev = src.series.get(src.series.size() - 2).avg;
+            // 保留旧历史 + 新历史
+            Map<String, Model.Day> merged = new HashMap<>();
+            for (Model.Day d : p.series) merged.put(d.date, d);
+            for (Model.Day d : src.series) merged.put(d.date, d);
             p.series.clear();
-            p.series.addAll(src.series);
-            p.unit = src.unit;
+            p.series.addAll(merged.values());
+            Collections.sort(p.series, (a, b) -> a.date.compareTo(b.date));
+            while (p.series.size() > 30) p.series.remove(0);
+            if (src.unit != null && !src.unit.isEmpty()) p.unit = src.unit;
+            if (src.todayMin != null) p.todayMin = src.todayMin;
+            if (src.todayMax != null) p.todayMax = src.todayMax;
             p.tag = tagOf(p);
         }
         if (parsed.meta != null && parsed.meta.latestDate != null && !parsed.meta.latestDate.isEmpty())

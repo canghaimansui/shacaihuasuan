@@ -26,7 +26,7 @@ public class AboutActivity extends Activity {
         block(root, "更新方式", "每天首次启动后下拉刷新。无服务器、无后台任务；失败时保留上一次成功数据。");
         block(root, "平台跳转", "只拉起对应 App 首页并复制食材名，不抓取平台价格；未安装时提示“暂未安装”。");
         block(root, "免责声明", "价格受产地、季节、渠道、促销影响，仅供参考，以实际结算为准。");
-        block(root, "版本", "啥菜划算 2.1.0");
+        block(root, "版本", "啥菜划算 2.1.1");
     }
     private void block(LinearLayout root, String title, String body) {
         LinearLayout c = Ui.col(this);
